@@ -31,6 +31,8 @@ export const useStore = create(() => ({
   panel: null, // Handy: null | 'lib' | 'props'
   multi: false, // Mehrfachauswahl per Tippen (Ersatz für Shift)
   theme: initialTheme(), // 'dark' | 'light'
+  canUndo: false,
+  canRedo: false,
 }));
 applyTheme(useStore.getState().theme);
 
@@ -56,7 +58,60 @@ S.subscribe((s, prev) => {
 // Von der Zeichenfläche bereitgestellt (Mitte, Einpassen, SVG-Inhalt)
 export const canvasApi = {};
 
-export const mut = (fn) => S.setState((s) => { const d = structuredClone(s.doc); fn(d); return { doc: d }; });
+// Rückgängig/Wiederholen: Verlauf der doc-Stände (nur im Speicher, nicht nach Neuladen).
+// Zu einem Schritt zusammengefasst werden: Änderungen in derselben Aktion, ein ganzer Ziehvorgang (group)
+// und zügiges Tippen im selben Feld.
+const HISTORY_MAX = 100;
+const past = [], future = [];
+let sameAction = false, restoring = false, group = null, lastGroup = null, lastField = null, lastTime = 0;
+
+S.subscribe((s, prev) => {
+  if (s.doc === prev.doc || restoring) return;
+  const el = document.activeElement;
+  const field = el?.matches('input:not([type=checkbox]), textarea') ? el : null;
+  const now = Date.now();
+  const merge = sameAction || (group && group === lastGroup) || (!group && field && field === lastField && now - lastTime < 1000);
+  if (!merge) {
+    past.push(prev.doc);
+    if (past.length > HISTORY_MAX) past.shift();
+  }
+  future.length = 0;
+  lastGroup = group;
+  lastField = group ? null : field;
+  lastTime = now;
+  sameAction = true;
+  queueMicrotask(() => (sameAction = false));
+  S.setState({ canUndo: true, canRedo: false });
+});
+
+function restore(from, to) {
+  if (!from.length) return;
+  const { doc: cur, selection, highlight } = S.getState();
+  to.push(cur);
+  const doc = from.pop();
+  const ids = new Set([...doc.connectors, ...doc.splices, ...doc.wires].map((x) => x.id));
+  lastGroup = lastField = null;
+  restoring = true;
+  S.setState({
+    doc,
+    selection: selection.filter((x) => ids.has(x.id)),
+    highlight: doc.bundles.some((b) => b.id === highlight) ? highlight : null,
+    canUndo: past.length > 0,
+    canRedo: future.length > 0,
+  });
+  restoring = false;
+}
+export const undo = () => restore(past, future);
+export const redo = () => restore(future, past);
+
+export const mut = (fn, g = null) => {
+  group = g;
+  try {
+    S.setState((s) => { const d = structuredClone(s.doc); fn(d); return { doc: d }; });
+  } finally {
+    group = null;
+  }
+};
 export const mutLib = (fn) => S.setState((s) => { const l = structuredClone(s.library); fn(l); return { library: l }; });
 export const setSel = (selection) => S.setState({ selection });
 export const setView = (view) => S.setState({ view });
@@ -146,7 +201,7 @@ function insertCopy(data, off) {
       const id = uid('c');
       map[c.id] = id;
       const pins = c.pins.map((p) => ({ ...p, id: (map[p.id] = uid('p')), ...(p.outId ? { outId: (map[p.outId] = uid('p')) } : {}) }));
-      d.connectors.push({ ...c, id, name: nextName(d.connectors, 'X'), x: c.x + off, y: c.y + off, pins });
+      d.connectors.push({ ...c, id, name: nextName(d.connectors, prefixOf(c)), x: c.x + off, y: c.y + off, pins });
       sel.push({ t: 'c', id });
     }
     for (const s of data.splices) {

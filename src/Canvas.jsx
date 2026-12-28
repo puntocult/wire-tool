@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useStore, mut, clickSelect, setSel, addWire, addSplice, addGround, addConnector, canvasApi, isSel, toggleMulti } from './store';
+import { useStore, mut, clickSelect, setSel, addWire, addSplice, addGround, addConnector, canvasApi, isSel, toggleMulti, undo, redo } from './store';
 import { PALETTES } from './theme';
 import { CW, HH, RH, connHeight, COLORS, wireGeom, fuseWarnings, valueLabel, elementLabel, voltageLabel } from './model';
 
@@ -21,6 +21,8 @@ export default function Canvas() {
   const touches = useRef(new Map()); // aktive Finger: pointerId -> Position
   const [ghost, setGhost] = useState(null);
   const multi = useStore((s) => s.multi);
+  const canUndo = useStore((s) => s.canUndo);
+  const canRedo = useStore((s) => s.canRedo);
   const P = PALETTES[useStore((s) => s.theme)];
 
   const toWorld = (e) => {
@@ -31,6 +33,7 @@ export default function Canvas() {
 
   useEffect(() => {
     canvasApi.content = () => contentRef.current;
+    canvasApi.dragging = () => !!drag.current;
     canvasApi.center = () => {
       const r = svgRef.current.getBoundingClientRect(), v = viewRef.current;
       return { x: snap((r.width / 2 - v.x) / v.k - CW / 2), y: snap((r.height / 2 - v.y) / v.k - 60) };
@@ -84,17 +87,21 @@ export default function Canvas() {
       } else if (g.type === 'move' && g.moved) {
         const p = toWorld(e);
         const dx = p.x - g.wx, dy = p.y - g.wy;
+        // Rasterposition unverändert: keine Änderung (und kein leerer Rückgängig-Schritt)
+        const at = g.items.map((o) => [snap(o.x + dx), snap(o.y + dy)].join()).join(';');
+        if (at === (g.at ?? g.items.map((o) => [o.x, o.y].join()).join(';'))) return;
+        g.at = at;
         mut((d) => {
           for (const o of g.items) {
             const n = (o.t === 'c' ? d.connectors : d.splices).find((x) => x.id === o.id);
             if (n) { n.x = snap(o.x + dx); n.y = snap(o.y + dy); }
           }
-        });
+        }, g);
       } else if (g.type === 'wire') {
         setGhost({ from: g.from, to: toWorld(e) });
       } else if (g.type === 'mx' && g.moved) {
         const p = toWorld(e);
-        mut((d) => { const w = d.wires.find((x) => x.id === g.id); if (w) w.mx = snap(p.x); });
+        mut((d) => { const w = d.wires.find((x) => x.id === g.id); if (w) w.mx = snap(p.x); }, g);
       }
     };
     const up = (e) => {
@@ -269,6 +276,8 @@ export default function Canvas() {
         <button onClick={() => { const p = canvasApi.center(); addSplice(p.x + CW / 2, p.y + 60); }}>+ Spleiß</button>
         <button title="Massepunkt: Anschlusspunkt an Karosserie/Masse, an dem mehrere Drähte enden" onClick={() => { const p = canvasApi.center(); addGround(p.x + CW / 2, p.y + 60); }}>+ Masse</button>
         <span className="sep" />
+        <button className="ghost" title="Rückgängig (Strg+Z)" aria-label="Rückgängig" disabled={!canUndo} onClick={undo}>↶</button>
+        <button className="ghost" title="Wiederholen (Strg+Y)" aria-label="Wiederholen" disabled={!canRedo} onClick={redo}>↷</button>
         <button className={multi ? 'on' : 'ghost'} title="Mehrfachauswahl: Antippen fügt hinzu/entfernt (wie Shift+Klick)" onClick={toggleMulti}>Mehrfach</button>
         <button className="ghost zoom-btn" onClick={() => zoomBy(1 / 1.2)}>−</button>
         <span className="zoom">{Math.round(view.k * 100)} %</span>
@@ -276,7 +285,7 @@ export default function Canvas() {
         <button className="ghost" onClick={() => canvasApi.fit()}>Einpassen</button>
       </div>
       <div className="hintbar">
-        Vom Pin-Punkt ziehen: Draht · ins Leere ziehen: Spleiß · Alt+Ziehen am Spleiß/Massepunkt: Draht · Shift+Klick: Mehrfachauswahl · Strg+C/V, Strg+D: kopieren/duplizieren ·ausgewählten Draht ziehen: Führung verschieben · Entf: löschen
+        Vom Pin-Punkt ziehen: Draht · ins Leere ziehen: Spleiß · Alt+Ziehen am Spleiß/Massepunkt: Draht · Shift+Klick: Mehrfachauswahl · Strg+C/V, Strg+D: kopieren/duplizieren · Strg+Z/Y: rückgängig/wiederholen · ausgewählten Draht ziehen: Führung verschieben · Entf: löschen
       </div>
     </>
   );

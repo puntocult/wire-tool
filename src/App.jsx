@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useStore, setView, deleteSelection, setSel, newDoc, openDoc, copySelection, pasteClipboard, duplicateSelection, setPanel, toggleTheme } from './store';
+import { useStore, setView, deleteSelection, setSel, newDoc, openDoc, copySelection, pasteClipboard, duplicateSelection, setPanel, toggleTheme, undo, redo, canvasApi } from './store';
 import Canvas from './Canvas';
 import Sidebar from './Sidebar';
 import Inspector from './Inspector';
@@ -12,6 +12,15 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e) => {
+      const z = e.key.toLowerCase();
+      // In Textfeldern bleibt Strg+Z beim Browser (macht das Tippen rückgängig)
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (z === 'z' || z === 'y') && !e.target.closest('input:not([type=checkbox]), textarea')) {
+        e.preventDefault();
+        if (canvasApi.dragging?.()) return;
+        if (z === 'y' || e.shiftKey) redo();
+        else undo();
+        return;
+      }
       if (e.target.closest('input, textarea, select')) return;
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); }
       if (e.key === 'Escape') { setSel([]); useStore.setState({ highlight: null, panel: null }); }

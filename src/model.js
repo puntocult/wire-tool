@@ -55,7 +55,31 @@ export const parseRating = (v) => parseFloat(String(v ?? '').replace(',', '.'));
 
 const sameEp = (x, y) => (x.s ? x.s === y.s : !y.s && x.c === y.c && x.p === y.p);
 
-// Prüft alle Drähte hinter einem Sicherungsausgang (auch über Spleiße hinweg)
+// Relais mit Pins nach DIN 72552: Kontakt 30 ↔ 87/87a/87b, die Spule (85/86) ist Verbraucher
+function relayContacts(c, pin) {
+  const by = (re) => c.pins.filter((p) => re.test(p.num.trim()));
+  const common = by(/^30$/), outs = by(/^87[ab]?$/i);
+  if (!common.length || !outs.length || !by(/^85$/).length || !by(/^86$/).length) return [];
+  if (common.includes(pin)) return outs;
+  return outs.includes(pin) ? common : [];
+}
+
+// Anschlüsse, zu denen der Strom innerhalb eines Elements weiterfließt, wenn er bei `ep` ankommt.
+// Ende der Strecke: Stromversorgung, Verbraucher, Widerstand (begrenzt den Strom), Diode in Sperrrichtung
+// und jede weitere Sicherung mit Nennstrom (dahinter gilt deren eigene Prüfung).
+function throughPins(c, ep) {
+  if (c.part) {
+    const p = c.pins.find((x) => x.id === ep.p || x.outId === ep.p);
+    if (!p) return [];
+    const fwd = p.id === ep.p;
+    const open = c.part === 'switch' || (fwd && (c.part === 'diode' || (c.part === 'fuse' && !(parseRating(p.value) > 0))));
+    return open ? [{ c: c.id, p: fwd ? p.outId : p.id }] : [];
+  }
+  const pin = c.pins.find((x) => x.id === ep.p);
+  return pin ? relayContacts(c, pin).map((p) => ({ c: c.id, p: p.id })) : [];
+}
+
+// Prüft alle Drähte hinter einem Sicherungsausgang – auch über Spleiße, Stecker, Schalter, Dioden und Relaiskontakte
 export function fuseWarnings(doc) {
   const wires = new Map(); // wireId -> { fuse, rating, max }
   const slots = new Set(); // pinIds von Sicherungsplätzen mit Warnung
@@ -66,7 +90,7 @@ export function fuseWarnings(doc) {
       const rating = parseRating(p.value);
       if (!(rating > 0)) continue;
       const queue = [{ c: c.id, p: p.outId }];
-      const seenW = new Set(), seenS = new Set();
+      const seenW = new Set();
       while (queue.length) {
         const node = queue.shift();
         for (const w of doc.wires) {
@@ -75,11 +99,18 @@ export function fuseWarnings(doc) {
           seenW.add(w.id);
           const max = table[w.cs];
           if (max != null && max < rating) {
-            wires.set(w.id, { fuse: `${c.name}:${p.num}`, rating, max });
+            // Mehrere Sicherungen speisen denselben Draht: die größte zählt
+            if (!(wires.get(w.id)?.rating >= rating)) wires.set(w.id, { fuse: `${c.name}:${p.num}`, rating, max });
             slots.add(p.id);
           }
           const other = atA ? w.b : w.a;
-          if (other.s && !seenS.has(other.s)) { seenS.add(other.s); queue.push(other); }
+          if (other.s) {
+            // Masse ist das Ende des Stromkreises
+            if (!isGround(doc.splices.find((s) => s.id === other.s))) queue.push(other);
+            continue;
+          }
+          const oc = doc.connectors.find((x) => x.id === other.c);
+          if (oc && !oc.source) queue.push(other, ...throughPins(oc, other));
         }
       }
     }

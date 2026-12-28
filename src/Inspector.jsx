@@ -71,6 +71,7 @@ function ProjectPanel({ doc }) {
       ) : (
         <p className="hint">Keine Auffälligkeiten.</p>
       )}
+      <p className="hint">Geprüft wird ab jeder Sicherung mit Nennstrom, auch über Spleiße, Stecker, Schalter, Dioden und Relaiskontakte (30/87/87a). Nicht geprüft: Leitungen vor der Sicherung und hinter Widerständen.</p>
       <FuseTable doc={doc} />
     </>
   );
